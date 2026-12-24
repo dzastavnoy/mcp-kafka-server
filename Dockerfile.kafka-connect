@@ -1,0 +1,8 @@
+FROM debezium/connect:2.5
+
+USER root
+COPY jdbc-libs/ /kafka/connect/kafka-connect-jdbc/
+RUN chown -R kafka:kafka /kafka/connect/kafka-connect-jdbc/
+USER kafka
+
+

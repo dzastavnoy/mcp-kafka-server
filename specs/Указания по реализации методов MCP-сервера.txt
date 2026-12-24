@@ -1,0 +1,92 @@
+
+Как реализовывать каждый метод (Python + confluent-kafka)
+
+
+1. get_cluster_health()
+
+Дает агенту быстрый ответ «жив ли кластер».
+• Реализация:
+	1. Вызвать admin.describe_cluster() — забрать список брокеров (nodes), ID текущего контроллера (controller.id) и cluster_id.
+	2. Вызвать admin.list_topics(timeout=5) — пройтись по всем топикам и партициям, посчитать:
+		• offline_partitions — количество партиций, где partition.leader == -1 (нет лидера).
+		• under_replicated_partitions — количество партиций, где len(partition.isrs) < len(partition.replicas).
+	3. Вызвать admin.describe_log_dirs(broker_ids) — проверить, нет ли в директориях ошибок уровня KafkaStorageException.
+• Что возвращать: Компактный JSON со списком брокеров, ID контроллера, счетчиками проблемных партиций и статусом дисков (OK или список ошибок).
+
+2. list_partitions(topic_filter: str = "", only_unhealthy: bool = False)
+
+Защищает контекстное окно LLM от сотен лишних строк за счет фильтрации.
+• Реализация:
+	1. Вызвать admin.list_topics(timeout=5).
+	2. Исключить внутренние топики (начинающиеся с _, например __consumer_offsets), если они не запрошены явно в topic_filter.
+	3. Отфильтровать по вхождению topic_filter в имя топика.
+	4. Если only_unhealthy=True, оставить только те партиции, у которых leader == -1 или len(isrs) < len(replicas).
+• Что возвращать: Список объектов {topic, partition, leader, replicas, isrs, status}.
+
+3. describe_partition(topic: str, partition: int)
+
+Используется, когда агент нашел проблемный топик и хочет понять детали.
+• Реализация:
+	1. Через admin.describe_topics([topic]) получить leader, replicas, isrs.
+	2. Через admin.list_offsets(...) запросить два значения для TopicPartition(topic, partition):
+		• OffsetSpec.earliest() -> low_watermark
+		• OffsetSpec.latest() -> high_watermark
+		• Разница high - low даст примерное количество доступных сообщений в партиции.
+	3. Через admin.describe_replica_log_dirs([TopicPartitionReplica(topic, partition, broker_id)]) получить размер реплики в байтах и её offset_lag на каждом брокере.
+• Что возвращать: Топологию реплик, оффсеты, количество сообщений и размер данных на диске по каждому брокеру.
+
+4. get_consumer_lag(group_filter: str = "", only_lagging: bool = False)
+
+Показывает, успевают ли сервисы (или JDBC Sink) вычитывать данные.
+• Реализация:
+	1. Вызвать admin.list_consumer_groups() — получить список групп и их статусы (Stable, Empty, Dead, PreparingRebalance).
+	2. Вызвать admin.describe_consumer_groups(group_ids) — узнать активных участников (members) и назначенные партиции.
+	3. Вызвать admin.list_consumer_group_offsets(group_ids) — получить committed_offset для каждой партиции.
+	4. Вызвать admin.list_offsets(...) с OffsetSpec.latest() для тех же партиций, чтобы узнать end_offset.
+	5. Вычислить lag = max(0, end_offset - committed_offset).
+• Что возвращать: Статус группы, количество активных консьюмеров, общий лаг по группе и разбивку по партициям (если only_lagging=True — скрывать партиции с лагом 0).
+
+5. get_stuck_transactions(min_duration_sec: int = 60)
+
+Ищет транзакции, которые зависли и блокируют чтение в режиме read_committed.
+• Реализация:
+	1. Вызвать admin.list_transactions() с фильтром по состояниям (Ongoing, PrepareCommit, PrepareAbort).
+	2. Для найденных transactional_id вызвать admin.describe_transactions(ids).
+	3. Сравнить transaction_start_time_ms с текущим временем (time.time() * 1000). Если длительность больше min_duration_sec — добавить в отчет.
+• Что возвращать: Список зависших transactional_id, producer_id, текущее состояние, время работы в секундах и список заблокированных партиций.
+
+6. get_connectors_status(only_failed: bool = False)
+
+Незаменимо для мониторинга Debezium Source и JDBC Sink коннекторов.
+• Реализация:
+	1. Сделать HTTP GET-запрос (через httpx или requests) к Kafka Connect REST API: GET http://<connect-host>:8083/connectors?expand=status.
+	2. Распарсить ответ: проверить состояние самого коннектора (connector.state) и каждого таска в массиве tasks.
+	3. Если таск в состоянии FAILED, забрать из поля trace первые 15–20 строк Java-стектрейса (чтобы не перегружать контекст LLM, но сохранить суть исключения).
+• Что возвращать: Имя коннектора, тип (source/sink), статус воркера, статусы тасков и текст ошибки при падении.
+
+7. get_recent_errors(lines: int = 30, source: str = "broker_log")
+
+Так как Kafka API не отдает логи, метод работает в двух режимах (в зависимости от вашей инфраструктуры):
+• Вариант А (source="broker_log"):
+	• Читает с конца файл /var/log/kafka/server.log или /var/log/kafka/controller.log (локально, через смонтированный Docker volume или по SSH).
+	• Фильтрует строки по паттернам ERROR и FATAL (плюс захватывает 3–5 строк стектрейса после строки с ошибкой).
+• Вариант Б (source="dlq"):
+	• Через Consumer API вычитывает последние lines записей из вашего Dead Letter Queue топика (например, dlq-errors), извлекая заголовки ошибок (__connect.errors.exception.message, __connect.errors.topic), которые туда пишет Kafka Connect.
+
+8. tail_topic(topic: str, limit: int = 10, partition: int | None = None)
+
+Позволяет заглянуть в данные без сдвига оффсетов рабочих консьюмеров.
+• Реализация:
+	1. Жестко ограничить limit = min(limit, 20).
+	2. Создать временный Consumer с enable.auto.commit = False и уникальным group.id = f"mcp-tail-{uuid4()}".
+	3. Получить список партиций топика (или взять одну, если передан параметр partition).
+	4. Для каждой партиции вызвать low, high = consumer.get_watermark_offsets(tp) и назначить tp.offset = max(low, high - limit).
+	5. Вычитать сообщения через consumer.poll(timeout=1.5), отсортировать по timestamp и взять последние limit штук.
+	6. Десериализация: Если в начале значения идет магический байт 0x00 (формат Confluent Schema Registry для Avro), автоматически декодировать сообщение через AvroDeserializer (подключив SchemaRegistryClient), иначе — декодировать как UTF-8 JSON/строку.
+	7. Обрезать слишком длинные поля (например, более 1000 символов) с пометкой ...[truncated].
+	8. Обязательно вызвать consumer.close() в блоке finally.
+
+Архитектурные советы для MCP-сервера
+
+• Таймауты: На все вызовы AdminClient и HTTP-запросы ставьте жесткий таймаут (3–5 секунд), чтобы при недоступности брокера или Connect инструмент быстро вернул ошибку агенту, а не подвесил его.
+• Единый формат ошибок: Оборачивайте каждый tool в try ... except KafkaException as e: и возвращайте понятную строку вида {"error": "KafkaError", "code": e.args[0].name(), "message": str(e)}. LLM отлично понимают такие структуры и сами объясняют причину сбоя.

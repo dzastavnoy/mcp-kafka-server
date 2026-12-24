@@ -1,0 +1,9 @@
+{
+  "$schema": "https://app.tmp_not_exist_for_test.ru/config.json",
+  "mcpServers": {
+    "mcp-kafka-server": {
+      "type": "sse",
+      "url": "http://localhost:8000/sse"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+№	Имя инструмента (Tool)	Входные параметры	Источник данных	Назначение
+1	get_cluster_health	—	AdminClient	Общий статус брокеров, контроллера, дисков и счетчики сбойных партиций
+2	list_partitions	topic_filter, only_unhealthy	AdminClient	Список топиков и партиций с фильтрацией проблемных
+3	describe_partition	topic, partition	AdminClient	Детальная диагностика партиции: лидер, ISR, оффсеты, размер на диске
+4	get_consumer_lag	group_filter, only_lagging	AdminClient	Статус consumer-групп и отставание (lag) по партициям
+5	get_stuck_transactions	min_duration_sec	AdminClient	Поиск зависших транзакций, блокирующих чтение
+6	get_connectors_status	only_failed	Connect REST API	Статус коннекторов (Debezium/Sink) и стектрейсы ошибок
+7	get_recent_errors	lines, source	Файлы логов / DLQ	Последние ERROR/WARN из логов брокера или DLQ-топика
