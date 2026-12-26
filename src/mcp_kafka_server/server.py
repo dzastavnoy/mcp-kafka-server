@@ -35,7 +35,7 @@ logger = logging.getLogger("mcp_kafka_server")
 def create_server(config: AppConfig) -> Server:
     """Создать и настроить MCP-сервер."""
     app = Server("mcp-kafka-server")
-    connect_url = os.environ.get("KAFKA_CONNECT_URL", "http://localhost:8083")
+    connect_url = os.environ.get("KAFKA_CONNECT_URL")
     connector = KafkaConnector(config, connect_url=connect_url)
 
     # Регистрируем все инструменты

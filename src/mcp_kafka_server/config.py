@@ -9,6 +9,9 @@ from typing import Optional
 
 import yaml
 
+# Путь к каталогу credentials относительно корня проекта
+_CREDENTIALS_DIR = Path(__file__).resolve().parent.parent.parent / "credentials"
+
 
 @dataclass
 class KafkaConfig:
@@ -72,9 +75,16 @@ class AppConfig:
 
 
 def load_config(path: Optional[str] = None) -> AppConfig:
-    """Загрузить конфигурацию из YAML-файла или переменных окружения."""
+    """Загрузить конфигурацию из YAML-файла или переменных окружения.
+
+    Порядок приоритета:
+    1. Явный путь через аргумент `path`
+    2. credentials/server.yaml (по умолчанию)
+    3. Переменные окружения
+    """
     config = AppConfig()
 
+    # 1. Явный путь
     if path:
         config_path = Path(path)
         if config_path.exists():
@@ -82,7 +92,16 @@ def load_config(path: Optional[str] = None) -> AppConfig:
                 data = yaml.safe_load(f) or {}
             config = _config_from_dict(data)
             return config
+        raise FileNotFoundError(f"Config file not found: {path}")
 
+    # 2. credentials/server.yaml
+    default_path = _CREDENTIALS_DIR / "server.yaml"
+    if default_path.exists():
+        with open(default_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        config = _config_from_dict(data)
+
+    # 3. Переменные окружения (переопределяют YAML)
     config = _config_from_env(config)
     return config
 
@@ -94,23 +113,23 @@ def _config_from_dict(data: dict) -> AppConfig:
     server_data = data.get("server", {})
 
     kafka = KafkaConfig(
-        bootstrap_servers=kafka_data.get("bootstrap_servers", "localhost:9092"),
-        client_id=kafka_data.get("client_id", "mcp-kafka-server"),
+        bootstrap_servers=kafka_data.get("bootstrap_servers"),
+        client_id=kafka_data.get("client_id"),
         security_protocol=kafka_data.get("security_protocol"),
         sasl_mechanism=kafka_data.get("sasl_mechanism"),
         sasl_username=kafka_data.get("sasl_username"),
         sasl_password=kafka_data.get("sasl_password"),
     )
     consumer = ConsumerConfig(
-        group_id=consumer_data.get("group_id", "mcp-server-group"),
-        auto_offset_reset=consumer_data.get("auto_offset_reset", "earliest"),
-        enable_auto_commit=consumer_data.get("enable_auto_commit", False),
-        max_poll_records=consumer_data.get("max_poll_records", 500),
+        group_id=consumer_data.get("group_id"),
+        auto_offset_reset=consumer_data.get("auto_offset_reset"),
+        enable_auto_commit=consumer_data.get("enable_auto_commit"),
+        max_poll_records=consumer_data.get("max_poll_records"),
     )
     server = ServerConfig(
-        transport=server_data.get("transport", "stdio"),
-        host=server_data.get("host", "0.0.0.0"),
-        port=server_data.get("port", 8000),
+        transport=server_data.get("transport"),
+        host=server_data.get("host"),
+        port=server_data.get("port"),
     )
     return AppConfig(kafka=kafka, consumer=consumer, server=server)
 

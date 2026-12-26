@@ -24,6 +24,8 @@ env/
 # Config with secrets
 config.yaml
 .env
+credentials/*.env
+!credentials/*.yaml
 
 # Docker
 *.log

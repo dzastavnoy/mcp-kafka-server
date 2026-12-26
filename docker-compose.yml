@@ -5,18 +5,20 @@ services:
   kafka:
     image: confluentinc/cp-kafka:7.5.3
     container_name: kafka-broker
+    env_file:
+      - credentials/docker-compose.env
     ports:
-      - "9092:9092"
+      - "${KAFKA_BROKER_PORT}:9092"
     environment:
       # --- KRaft режим ---
-      KAFKA_NODE_ID: 1
+      KAFKA_NODE_ID: ${KAFKA_NODE_ID}
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:${KAFKA_CONTROLLER_PORT}
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
 
       # --- Listener'ы ---
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:${KAFKA_INTERNAL_PORT},EXTERNAL://0.0.0.0:${KAFKA_BROKER_PORT},CONTROLLER://0.0.0.0:${KAFKA_CONTROLLER_PORT}
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:${KAFKA_INTERNAL_PORT},EXTERNAL://localhost:${KAFKA_BROKER_PORT}
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
 
@@ -29,12 +31,12 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_LOG_DIRS: /var/lib/kafka/data
 
-      # --- Cluster ID (ровно 22 символа base64) ---
-      CLUSTER_ID: MzO8kLQnR7qWpBnXc2hLAA
+      # --- Cluster ID ---
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID}
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:${KAFKA_BROKER_PORT}"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -55,9 +57,9 @@ services:
       kafka:
         condition: service_healthy
     ports:
-      - "8083:8083"
+      - "${KAFKA_CONNECT_PORT}:8083"
     environment:
-      BOOTSTRAP_SERVERS: kafka:29092
+      BOOTSTRAP_SERVERS: kafka:${KAFKA_INTERNAL_PORT}
       GROUP_ID: kafka-connect-group
       CONFIG_STORAGE_TOPIC: connect-configs
       OFFSET_STORAGE_TOPIC: connect-offsets
@@ -84,18 +86,20 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: postgres-db
+    env_file:
+      - credentials/docker-compose.env
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT}:5432"
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: demo
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     command: >
       -c wal_level=logical
       -c max_replication_slots=5
       -c max_wal_senders=5
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -115,10 +119,10 @@ services:
       kafka-connect:
         condition: service_healthy
     ports:
-      - "8001:8080"
+      - "${KAFKA_UI_PORT}:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:${KAFKA_INTERNAL_PORT}
       KAFKA_CLUSTERS_0_CONNECT: http://kafka-connect:8083
       DYNAMIC_CONFIG_ENABLED: "true"
     networks:
@@ -137,24 +141,24 @@ services:
       /bin/bash -c '
         set -e
         echo "Creating topics..."
-        kafka-topics --bootstrap-server kafka:29092 --create --topic orders-events --partitions 4 --replication-factor 1 --if-not-exists
-        kafka-topics --bootstrap-server kafka:29092 --create --topic user-events --partitions 4 --replication-factor 1 --if-not-exists
-        kafka-topics --bootstrap-server kafka:29092 --create --topic payments-events --partitions 4 --replication-factor 1 --if-not-exists
+        kafka-topics --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --create --topic orders-events --partitions 4 --replication-factor 1 --if-not-exists
+        kafka-topics --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --create --topic user-events --partitions 4 --replication-factor 1 --if-not-exists
+        kafka-topics --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --create --topic payments-events --partitions 4 --replication-factor 1 --if-not-exists
 
         echo "Seeding orders-events..."
         for i in $$(seq 1 25); do
           printf "{\"event_id\": %d, \"event_type\": \"order_created\", \"order_id\": \"ORD-%d\", \"amount\": %d.99, \"currency\": \"USD\", \"timestamp\": \"2026-12-22T12:00:%02dZ\"}\n" $$i $$i $$((RANDOM % 500 + 10)) $$i
-        done | kafka-console-producer --bootstrap-server kafka:29092 --topic orders-events
+        done | kafka-console-producer --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --topic orders-events
 
         echo "Seeding user-events..."
         for i in $$(seq 1 25); do
           printf "{\"event_id\": %d, \"event_type\": \"user_signup\", \"user_id\": \"USR-%d\", \"email\": \"user%d@example.com\", \"timestamp\": \"2026-12-22T13:00:%02dZ\"}\n" $$i $$i $$i $$i
-        done | kafka-console-producer --bootstrap-server kafka:29092 --topic user-events
+        done | kafka-console-producer --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --topic user-events
 
         echo "Seeding payments-events..."
         for i in $$(seq 1 25); do
           printf "{\"event_id\": %d, \"event_type\": \"payment_processed\", \"payment_id\": \"PAY-%d\", \"order_id\": \"ORD-%d\", \"amount\": %d.00, \"status\": \"completed\", \"timestamp\": \"2026-12-22T14:00:%02dZ\"}\n" $$i $$i $$((RANDOM % 25 + 1)) $$((RANDOM % 1000 + 5)) $$i
-        done | kafka-console-producer --bootstrap-server kafka:29092 --topic payments-events
+        done | kafka-console-producer --bootstrap-server kafka:${KAFKA_INTERNAL_PORT} --topic payments-events
 
         echo "Initialization complete."
       '
@@ -177,14 +181,16 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+    env_file:
+      - credentials/docker-compose.env
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_BOOTSTRAP_SERVERS: kafka:${KAFKA_INTERNAL_PORT}
       KAFKA_CONNECT_URL: http://kafka-connect:8083
       MCP_TRANSPORT: sse
       MCP_HOST: 0.0.0.0
-      MCP_PORT: 8000
+      MCP_PORT: ${MCP_SERVER_PORT}
     ports:
-      - "8000:8000"
+      - "${MCP_SERVER_PORT}:${MCP_SERVER_PORT}"
     networks:
       - kafka-net
 

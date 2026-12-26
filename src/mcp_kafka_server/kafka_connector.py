@@ -31,7 +31,7 @@ class KafkaConnector:
     def __init__(
         self,
         config: AppConfig,
-        connect_url: str = "http://localhost:8083",
+        connect_url: Optional[str] = None,
     ):
         self._config = config
         self._connect_url = connect_url
