@@ -47,6 +47,11 @@ class ConsumerConfig:
     enable_auto_commit: bool = False
     max_poll_records: int = 500
 
+    def __post_init__(self):
+        """Валидация параметров после инициализации."""
+        if self.max_poll_records is not None and self.max_poll_records < 1:
+            self.max_poll_records = 500
+
 
 @dataclass
 class ServerConfig:
