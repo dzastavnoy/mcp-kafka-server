@@ -171,7 +171,7 @@ class KafkaConnector:
             value=str(value) if value else None,
             key=key,
             headers=headers,
-            partition=partition,
+            partition=partition if partition is not None else -1,
             timestamp=timestamp,
         )
         try:
