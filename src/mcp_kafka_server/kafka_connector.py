@@ -98,7 +98,7 @@ class KafkaConnector:
             topic=topic,
             num_partitions=num_partitions,
             replication_factor=replication_factor,
-            topic_configs=config or {},
+            config=config or {},
         )
         futures = self.admin_client.create_topics([new_topic])
         for topic_name, future in futures.items():

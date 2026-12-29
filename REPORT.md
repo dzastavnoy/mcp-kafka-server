@@ -875,3 +875,57 @@ inputSchema
 
 **Реальная причина** ошибок MCP-клиента была в API confluent-kafka (`p.isr`, `poll(timeout_ms=...)`), а не в названии поля схемы.
 
+---
+
+## Полный справочник MCP-инструментов (18 шт.)
+
+### Topic Tools — управление темами (4 инструмента)
+
+| # | Имя | Описание | Параметры | Ожидаемый результат |
+|---|-----|----------|-----------|---------------------|
+| 1 | `kafka_list_topics` | Перечислить все темы в кластере Kafka | `description` (опц.) — заметка для логирования | `{"status":"success","topics":["orders-events","user-events","payments-events"],"count":3}` |
+| 2 | `kafka_create_topic` | Создать новую тему с параметрами | `topic` (обяз.) — имя; `num_partitions`=1; `replication_factor`=1; `config` (опц.) — доп. конфиг | `{"status":"success","topic":"my-topic","created":true}`. Если тема уже существует — `created:true` (без ошибки). При ошибке — `{"status":"error","topic":"X","error":"..."}` |
+| 3 | `kafka_delete_topic` | Удалить существующую тему | `topic` (обяз.) | `{"status":"success","topic":"X","deleted":true}`. Если тема не найдена — `{"status":"not_found","topic":"X","deleted":false}` |
+| 4 | `kafka_describe_topic` | Получить детальную информацию о теме: партиции, реплики, ISR | `topic` (обяз.) | `{"status":"success","topic":"X","info":{"topic":"X","partitions":{"0":{"replicas":[1],"isr":[1],"error":null},"1":{...}},"partition_count":4}}`. Если тема не найдена — `{"status":"error","topic":"X","error":"Topic 'X' not found"}` |
+
+### Produce Tools — отправка сообщений (2 инструмента)
+
+| # | Имя | Описание | Параметры | Ожидаемый результат |
+|---|-----|----------|-----------|---------------------|
+| 5 | `kafka_produce_message` | Отправить одно сообщение в тему | `topic` (обяз.) — имя темы; `value` (обяз.) — тело сообщения; `key` (опц.) — ключ для партиционирования; `headers` (опц.) — заголовки как словарь; `partition` (опц.) — номер партиции | `{"status":"success","topic":"X","partition":0,"offset":42,"timestamp":1735478400000,"key":"user-1"}`. При ошибке — `{"status":"error","topic":"X","error":"..."}` |
+| 6 | `kafka_produce_batch` | Отправить пакет сообщений за один вызов | `topic` (обяз.); `messages[]` (обяз.) — массив объектов с полями `value`, `key`, `headers`, `partition` | `{"status":"success","topic":"X","total":5,"succeeded":5,"failed":0,"details":[{"status":"ok","topic":"X","partition":0,"offset":42,...}],"errors":[]}`. Если часть сообщений упала — `failed>0`, `errors` содержит первые 5 ошибок |
+
+### Consume Tools — чтение и диагностика (8 инструментов)
+
+| # | Имя | Описание | Параметры | Ожидаемый результат |
+|---|-----|----------|-----------|---------------------|
+| 7 | `kafka_consume_messages` | Временно подписаться на тему и прочитать N сообщений (новый consumer с уникальным group.id) | `topic` (обяз.); `max_messages`=100 — макс. кол-во; `timeout_ms`=5000 — таймаут опроса | `{"status":"success","topic":"X","count":10,"messages":[{"topic":"X","partition":0,"offset":0,"timestamp":...,"key":"...","value":"...","headers":null}],"truncated":false}`. Результаты ограничены первыми 20 сообщениями. Если сообщений нет — `count:0, messages:[]` |
+| 8 | `kafka_get_offsets` | Получить earliest и latest offsets для всех партиций темы | `topic` (обяз.) | `{"status":"success","topic":"X","offsets":{"0":{"low":0,"high":25,"count":25},"1":{"low":0,"high":25,"count":25},...}}`. Если тема не найдена — `{"status":"error","topic":"X","error":"..."}` |
+| 9 | `kafka_describe_consumer_group` | Описать consumer-группу: committed offsets, lag по партициям | `group_id` (обяз.) | `{"group_id":"X","partitions":[{"topic":"X","partition":0,"committed_offset":25,"end_offset":25,"lag":0},...],"total_lag":0,"partition_count":4}`. Если группа не найдена — `{"group_id":"X","note":"Group not found or has no committed offsets"}` |
+| 10 | `kafka_get_consumer_lag` | Получить отставание всех consumer-групп (committed vs latest offsets) | `group_filter` (опц.) — подстрока для фильтрации имён; `only_lagging`=false — показывать только группы с lag>0 | `{"status":"success","count":2,"groups":[{"group_id":"mcp-server-group","total_lag":0,"partition_lags":[{"topic":"X","partition":0,"committed_offset":25,"end_offset":25,"lag":0},...]}]}` |
+| 11 | `kafka_get_stuck_transactions` | Найти зависшие транзакции, блокирующие чтение в read_committed режиме | `min_duration_sec`=60 — минимальная длительность транзакции для отчёта | `{"status":"success","count":0,"transactions":[]}` (пусто если нет зависших). Если транзакции не включены — `{"error":"Cannot list transactions","note":"Transactions may not be enabled"}` |
+| 12 | `kafka_get_connectors_status` | Статус Kafka Connect коннекторов (Debezium/Sink) через REST API | `only_failed`=false — показывать только упавшие коннекторы | `{"status":"success","count":1,"connectors":[{"name":"pg-source","connector_state":"RUNNING","tasks":[{"id":0,"state":"RUNNING","error":null}],"has_failed":false}]}`. Если Connect недоступен — `{"error":"Cannot connect to Kafka Connect at ..."}` |
+| 13 | `kafka_get_recent_errors` | Последние ошибки из broker-логов или DLQ-топика | `lines`=30 — кол-во строк; `source`="broker_log"\|"dlq" — источник | `{"status":"success","source":"broker_log","count":5,"errors":[{"topic":"broker-errors","partition":0,"offset":10,"value":"[2026-12-26 10:00:00] ERROR ..."}]}`. Если тема ошибок не найдена — `{"status":"success","source":"broker_log","count":1,"errors":[{"source":"broker_log","note":"No error topic found (tried: broker-errors, dlq-errors, errors)","suggestion":"..."}]}` |
+| 14 | `kafka_tail_topic` | Просмотр последних N сообщений темы без сдвига consumer offsets (подключается к watermark) | `topic` (обяз.); `limit`=10 — макс. сообщений (макс. 20); `partition` (опц.) — конкретная партиция | `{"status":"success","topic":"X","count":10,"messages":[{"topic":"X","partition":0,"offset":15,"timestamp":...,"value":"...[truncated]"},{"topic":"X","partition":1,"offset":12,"timestamp":...,"value":"..."}]}`. Сообщения возвращены от newest к oldest. Значения длиннее 1000 символов обрезаются |
+
+### Admin Tools — администрирование кластера (4 инструмента)
+
+| # | Имя | Описание | Параметры | Ожидаемый результат |
+|---|-----|----------|-----------|---------------------|
+| 15 | `kafka_cluster_info` | Общая информация о кластере: брокеры, топики | `description` (опц.) — заметка для логирования | `{"status":"success","brokers":[{"id":1,"host":"kafka","port":29092}],"broker_count":1,"topic_count":3,"topics":["orders-events","user-events","payments-events"],"topics_truncated":false}` |
+| 16 | `kafka_get_cluster_health` | Диагностика здоровья кластера: статус брокеров, offline и under-replicated партиции | нет параметров | `{"status":"success","broker_count":1,"total_topics":3,"offline_partitions":0,"under_replicated_partitions":0,"unhealthy_partition_count":0,"unhealthy_partitions":[]}`. Если есть проблемы — `unhealthy_partition_count>0`, `unhealthy_partitions` содержит детали с `status:"offline"` или `"under-replicated"` |
+| 17 | `kafka_list_partitions` | Список всех партиций с фильтрацией по имени темы и статусу здоровья | `topic_filter` (опц.) — подстрока для фильтра; `only_unhealthy`=false — показывать только unhealthy | `{"status":"success","count":12,"partitions":[{"topic":"orders-events","partition":0,"leader":1,"replicas":[1],"isrs":[1],"status":"healthy"},...]}`. Если `only_unhealthy=true` — вернёт только партиции с `status:"unhealthy"` |
+| 18 | `kafka_describe_partition` | Детальная диагностика конкретной партиции: лидер, ISR, watermark, кол-во сообщений | `topic` (обяз.); `partition` (обяз.) — номер партиции | `{"status":"success","topic":"X","partition":0,"leader":1,"replicas":[1],"isrs":[1],"low_watermark":0,"high_watermark":25,"message_count":25,"status":"ok"}`. Если лидер отсутствует — `status:"offline"`. Если ISR < реплик — `status:"under-replicated"` |
+
+---
+
+**Сводка по категориям:**
+
+| Категория | Кол-во | Назначение |
+|-----------|--------|------------|
+| Topic Tools | 4 | CRUD-операции с темами |
+| Produce Tools | 2 | Отправка одиночных и пакетных сообщений |
+| Consume Tools | 8 | Чтение, offset-менеджмент, lag, транзакции, коннекторы, ошибки, tail |
+| Admin Tools | 4 | Инвентаризация кластера, health-check, партиции |
+| **Итого** | **18** | |
+
