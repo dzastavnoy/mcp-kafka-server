@@ -10,8 +10,7 @@ import os
 from typing import Any
 
 import mcp.types as types
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
+from mcp.server import Server, ServerRequestContext
 
 from mcp_kafka_server.config import AppConfig, load_config
 from mcp_kafka_server.kafka_connector import KafkaConnector
@@ -27,14 +26,60 @@ logging.basicConfig(
 )
 logger = logging.getLogger("mcp_kafka_server")
 
+# Глобальные переменные для хранения state
+_server_state: dict[str, Any] = {}
 
-# ------------------------------------------------------------------
-# Сервер
-# ------------------------------------------------------------------
+
+async def _list_tools(
+    ctx: ServerRequestContext,
+    params: types.PaginatedRequestParams | None,
+) -> types.ListToolsResult:
+    """Обработчик list/tools."""
+    return types.ListToolsResult(tools=_server_state["tools"])
+
+
+async def _call_tool(
+    ctx: ServerRequestContext,
+    params: types.CallToolRequestParams,
+) -> types.CallToolResult:
+    """Обработчик call/tool."""
+    name = params.name
+    arguments = params.arguments or {}
+    handlers = _server_state["handlers"]
+    connector = _server_state["connector"]
+
+    handler = handlers.get(name)
+    if handler is None:
+        logger.warning("Tool '%s' finished: status=error (unknown tool)", name)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Unknown tool: {name}")],
+            isError=True,
+        )
+
+    logger.info("Calling tool '%s' with args=%s", name, arguments)
+
+    try:
+        # Синхронный handler запускаем в потоке, чтобы не блокировать event loop
+        result = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: handler(connector, **arguments)
+        )
+        logger.info("Tool '%s' finished: status=success", name)
+        payload = (
+            json.dumps(result, ensure_ascii=False, default=str)
+            if isinstance(result, (dict, list))
+            else str(result)
+        )
+        return types.CallToolResult(content=[types.TextContent(type="text", text=payload)])
+    except Exception as e:
+        logger.exception("Tool '%s' finished: status=error", name)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Error: {e}")],
+            isError=True,
+        )
+
 
 def create_server(config: AppConfig) -> Server:
     """Создать и настроить MCP-сервер."""
-    app = Server("mcp-kafka-server")
     connect_url = os.environ.get("KAFKA_CONNECT_URL")
     connector = KafkaConnector(config, connect_url=connect_url)
 
@@ -42,35 +87,16 @@ def create_server(config: AppConfig) -> Server:
     tools = get_all_tools(connector)
     handlers = get_all_handlers(connector)
 
-    @app.list_tools()
-    async def list_tools() -> list[types.Tool]:
-        return tools
+    # Сохраняем state
+    _server_state["tools"] = tools
+    _server_state["handlers"] = handlers
+    _server_state["connector"] = connector
 
-    @app.call_tool()
-    async def call_tool(name: str, arguments: Any | None) -> list[types.TextContent]:
-        handler = handlers.get(name)
-        if handler is None:
-            logger.warning("Tool '%s' finished: status=error (unknown tool)", name)
-            return [types.TextContent(type="text", text=f"Unknown tool: {name}")]
-
-        kwargs = arguments or {}
-        logger.info("Calling tool '%s' with args=%s", name, kwargs)
-
-        try:
-            # Синхронный handler запускаем в потоке, чтобы не блокировать event loop
-            result = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: handler(connector, **kwargs)
-            )
-            logger.info("Tool '%s' finished: status=success", name)
-            payload = (
-                json.dumps(result, ensure_ascii=False, default=str)
-                if isinstance(result, (dict, list))
-                else str(result)
-            )
-            return [types.TextContent(type="text", text=payload)]
-        except Exception as e:
-            logger.exception("Tool '%s' finished: status=error", name)
-            return [types.TextContent(type="text", text=f"Error: {e}")]
+    app = Server(
+        "mcp-kafka-server",
+        on_list_tools=_list_tools,
+        on_call_tool=_call_tool,
+    )
 
     return app
 
@@ -165,6 +191,8 @@ def main() -> None:
 
         uvicorn.run(starlette_app, host=config.server.host, port=config.server.port)
     else:
+        from mcp.server.stdio import stdio_server
+
         async def run_stdio():
             async with stdio_server() as (read_stream, write_stream):
                 await app.run(
