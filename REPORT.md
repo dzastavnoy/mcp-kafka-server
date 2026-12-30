@@ -929,3 +929,153 @@ inputSchema
 | Admin Tools | 4 | Инвентаризация кластера, health-check, партиции |
 | **Итого** | **18** | |
 
+---
+
+# Исправление produce-методов: timestamp и partition (2026-12-30)
+
+## Запрос
+
+Пользователь сообщил ошибку при вызове MCP-инструментов записи в топик:
+> `'NoneType' object cannot be interpreted as an integer`
+
+Пользователь хотел записывать сообщение с явным указанием `partition`:
+```json
+{
+  "topic": "Investments",
+  "messages": [
+    {
+      "key": "1",
+      "partition": 0,
+      "value": "{\"id\": 1, \"type\": \"stock\", \"amount\": 1000, \"asset\": \"SBER\"}"
+    }
+  ]
+}
+```
+
+## Выявленные проблемы
+
+### 1. `timestamp=None` в `produce_message`
+
+**Файл:** `kafka_connector.py`
+
+**Проблема:** Параметр `timestamp` принимал `None`, который передавался напрямую в `producer.produce()` — `confluent-kafka` требовал целое число.
+
+**Решение:** `timestamp=None` → `timestamp=0` (текущее время):
+```python
+# Было
+timestamp=timestamp,  # ❌ None
+
+# Стало
+ts = timestamp if timestamp is not None else 0
+timestamp=ts,  # ✅ 0 или int
+```
+
+### 2. `timestamp` отсутствовал в handler и tool schema
+
+**Файл:** `produce_tools.py`
+
+**Проблема:** `produce_message_handler` не принимал параметр `timestamp`, `inputSchema` не описывал его.
+
+**Решение:** Добавлен `timestamp` во все уровни:
+- `produce_message_tool()` — `inputSchema`
+- `produce_message_handler()` — параметр и передача в connector
+- `produce_batch_tool()` — schema для `messages[]`
+- `produce_batch_handler()` — извлечение и передача `timestamp` из каждого сообщения
+
+### 3. `partition` не конвертировался в int
+
+**Файл:** `kafka_connector.py`
+
+**Решение:** Явная конвертация с fallback:
+```python
+p = -1 if partition is None else int(partition)
+```
+
+### 4. `future.result()` → callback-based delivery
+
+**Файл:** `kafka_connector.py`
+
+**Было:**
+```python
+future = self.producer.produce(...)
+msg = future.result(timeout=10)  # ❌ future может быть None
+```
+
+**Стало:**
+```python
+def delivery_report(err, msg):
+    if err:
+        report["error"] = str(err)
+    else:
+        report["topic"] = msg.topic()
+        report["partition"] = msg.partition()
+        report["offset"] = msg.offset()
+        ...
+
+self.producer.produce(..., callback=delivery_report)
+self.producer.poll(0)
+self.producer.flush()
+```
+
+### 5. `produce_batch` не передавал `timestamp`
+
+**Файл:** `kafka_connector.py`
+
+**Решение:** Извлечение `timestamp` из каждого сообщения и передача в `produce_message`:
+```python
+ts = msg_data.get("timestamp")
+result = self.produce_message(..., timestamp=ts)
+```
+
+### 6. `p.isr` → `p.isrs`
+
+**Файл:** `kafka_connector.py`
+
+**Решение:** Исправлено для совместимости с новым API `confluent-kafka`:
+```python
+"isr": list(p.isrs) if p.isrs else [],  # было p.isr
+```
+
+## Проверка
+
+Запущен тест внутри контейнера `kafka-mcp-server`:
+
+```
+Bootstrap servers: kafka:29092
+
+Single message result:
+  {'topic': 'Investments', 'partition': 0, 'offset': 6,
+   'timestamp': 1798626756928, 'key': '1'}
+
+Batch result:
+  [{'status': 'ok', 'topic': 'Investments', 'partition': 0, 'offset': 7, ...},
+   {'status': 'ok', 'topic': 'Investments', 'partition': 0, 'offset': 8, ...}]
+```
+
+Все сообщения успешно записаны в топик `Investments` на партицию 0.
+
+## Изменённые файлы
+
+| Файл | Изменения |
+|------|-----------|
+| `src/mcp_kafka_server/tools/produce_tools.py` | +4 параметра `timestamp` в tool/handler, +1 поле в batch schema |
+| `src/mcp_kafka_server/kafka_connector.py` | Конвертация `timestamp`/`partition`, callback delivery, `isr`→`isrs`, Exception handling |
+
+## Коммит
+
+```
+7a88095 fix: корректная обработка timestamp и partition в produce методах
+```
+
+## Итог
+
+| Категория | Статус |
+|-----------|--------|
+| `timestamp=None` → `0` | ✅ Исправлено |
+| `timestamp` в tool/handler/schema | ✅ Добавлено |
+| `partition` → `int` | ✅ Исправлено |
+| Callback delivery | ✅ Реализовано |
+| `produce_batch` timestamp | ✅ Добавлено |
+| `p.isr` → `p.isrs` | ✅ Исправлено |
+| **Тест** | **✅ Одиночное + batch produce работают** |
+
