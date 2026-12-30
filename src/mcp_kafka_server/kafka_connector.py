@@ -10,6 +10,7 @@ from typing import Any, Optional
 import httpx
 from confluent_kafka import (
     Consumer,
+    KafkaError,
     KafkaException,
     Message,
     Producer,
@@ -143,7 +144,7 @@ class KafkaConnector:
         for pid, p in t.partitions.items():
             partitions[str(pid)] = {
                 "replicas": list(p.replicas) if p.replicas else [],
-                "isr": list(p.isr) if p.isr else [],
+                "isr": list(p.isrs) if p.isrs else [],
                 "error": p.error.str() if p.error else None,
             }
         return {
@@ -166,26 +167,50 @@ class KafkaConnector:
         timestamp: Optional[int] = None,
     ) -> dict[str, Any]:
         """Отправить одно сообщение. Возвращает метаданные."""
-        future = self.producer.produce(
+        # Конвертируем partition: None -> -1 (auto), число -> int
+        p = -1 if partition is None else int(partition)
+
+        # Конвертируем timestamp: None -> 0 (текущее время)
+        ts = timestamp if timestamp is not None else 0
+
+        # Используем callback для получения метаданных доставки
+        report: dict[str, Any] = {}
+
+        def delivery_report(err, msg):
+            if err:
+                report["error"] = str(err)
+            else:
+                report["topic"] = msg.topic()
+                report["partition"] = msg.partition()
+                report["offset"] = msg.offset()
+                ts_type, ts_val = msg.timestamp()
+                report["timestamp"] = ts_val if ts_type != -1 else None
+                report["key"] = msg.key().decode("utf-8") if msg.key() else None
+
+        self.producer.produce(
             topic=topic,
             value=str(value) if value else None,
             key=key,
             headers=headers,
-            partition=partition if partition is not None else -1,
-            timestamp=timestamp,
+            partition=p,
+            timestamp=ts,
+            callback=delivery_report,
         )
-        try:
-            msg = future.result(timeout=10)
-            return {
-                "topic": msg.topic(),
-                "partition": msg.partition(),
-                "offset": msg.offset(),
-                "timestamp": msg.timestamp()[1] if msg.timestamp()[0] != -1 else None,
-                "key": key,
-            }
-        except KafkaException as e:
-            logger.error("Produce error: %s", e)
-            raise
+
+        # Ждём доставки
+        self.producer.poll(0)
+        self.producer.flush()
+
+        if "error" in report:
+            raise KafkaException(KafkaError(1, report["error"]))
+
+        return {
+            "topic": report.get("topic", topic),
+            "partition": report.get("partition", -1),
+            "offset": report.get("offset", -1),
+            "timestamp": report.get("timestamp"),
+            "key": key,
+        }
 
     def produce_batch(
         self,
@@ -203,15 +228,22 @@ class KafkaConnector:
                     if isinstance(raw_headers, dict)
                     else raw_headers
                 )
+                # Явно конвертируем partition в int
+                part = msg_data.get("partition")
+                # Извлекаем timestamp
+                ts = msg_data.get("timestamp")
                 result = self.produce_message(
                     topic=topic,
                     value=msg_data.get("value"),
                     key=msg_data.get("key"),
                     headers=hdrs,
-                    partition=msg_data.get("partition"),
+                    partition=part,
+                    timestamp=ts,
                 )
                 results.append({"status": "ok", **result})
             except KafkaException as e:
+                results.append({"status": "error", "error": str(e)})
+            except Exception as e:
                 results.append({"status": "error", "error": str(e)})
         self.producer.flush()
         return results

@@ -38,6 +38,10 @@ def produce_message_tool(connector: KafkaConnector) -> Tool:
                     "type": "integer",
                     "description": "Optional target partition (-1 for auto)",
                 },
+                "timestamp": {
+                    "type": "integer",
+                    "description": "Optional message timestamp (milliseconds since epoch, 0 for current time)",
+                },
             },
             "required": ["topic", "value"],
         },
@@ -55,6 +59,7 @@ def produce_message_handler(
     key: str | None = None,
     headers: dict[str, str] | None = None,
     partition: int | None = None,
+    timestamp: int | None = None,
 ) -> dict[str, Any]:
     """Handler для kafka_produce_message."""
     try:
@@ -65,6 +70,7 @@ def produce_message_handler(
             key=key,
             headers=hdrs if hdrs else None,
             partition=partition,
+            timestamp=timestamp,
         )
         return {"status": "success", **result}
     except Exception as e:
@@ -96,6 +102,7 @@ def produce_batch_tool(connector: KafkaConnector) -> Tool:
                                 "additionalProperties": {"type": "string"},
                             },
                             "partition": {"type": "integer"},
+                            "timestamp": {"type": "integer"},
                         },
                         "required": ["value"],
                     },
